@@ -10,7 +10,7 @@ S3_BUCKET       = "l4-lakehouse-dev-753900908173"
 LANDING_PREFIX  = "landing/"
 SCHEMA          = "ecommerce"
 RAW_DB          = "raw"
-ICEBERG_SCRIPT  = (Path(__file__).parent / "glue_scripts" / "ingest_to_raw.py").as_posix()
+ICEBERG_SCRIPT  = (Path(__file__).parent / "glue_script.py").as_posix()
 WAREHOUSE_PATH  = f"s3://{S3_BUCKET}/iceberg-warehouse/"
 ATHENA_OUTPUT   = f"s3://{S3_BUCKET}/athena-results/"
 GLUE_ROLE_NAME  = "dev-lakehouse-glue-role"
@@ -45,27 +45,38 @@ with DAG(
 
     submit_glue_jobs = GlueJobOperator.partial(
         task_id="ingest",
-        job_name="ingest_raw",
         aws_conn_id=AWS_CONN_ID,
         script_location=ICEBERG_SCRIPT,
         s3_bucket=S3_BUCKET,
         iam_role_name=GLUE_ROLE_NAME,
         region_name=REGION,
         wait_for_completion=True,
+        replace_script_file = True,
+        map_index_template="{{ task.script_args['--table'] }}",
         verbose=True,
-        # These remain constant for every mapped task
         create_job_kwargs={
             "GlueVersion": "4.0",
             "NumberOfWorkers": 2,
             "WorkerType": "G.1X",
-        }
-    ).expand(
-        # Each string in 'table_keys' will create a unique task instance
-        # The script_args dictionary will be unique for each mapped task
-        script_args=table_keys.map(lambda key: {
-            "--table": key.strip("/").split("/")[-1], # Extract table name from prefix
-            "--landing_path": f"s3://{S3_BUCKET}/{key}",
-            "--warehouse_path": WAREHOUSE_PATH,
-            "--ingested_date": "{{ ds }}"
+            "DefaultArguments": {
+                "--datalake-formats": "iceberg",
+                "--conf": (
+                    "spark.sql.extensions=org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions "
+                    "--conf spark.sql.catalog.spark_catalog=org.apache.iceberg.spark.SparkSessionCatalog "
+                    "--conf spark.sql.catalog.spark_catalog.catalog-impl=org.apache.iceberg.aws.glue.GlueCatalog "
+                    "--conf spark.sql.catalog.spark_catalog.io-impl=org.apache.iceberg.aws.s3.S3FileIO "
+                    f"--conf spark.sql.catalog.spark_catalog.warehouse=s3://{S3_BUCKET}/iceberg-warehouse/ "
+                    "--conf spark.sql.sources.partitionOverwriteMode=dynamic "
+                ),
+            }
+    }
+    ).expand_kwargs(
+        table_keys.map(lambda key: {
+            "job_name": f"ingest_raw_{key.strip('/').split('/')[-1]}",
+            "script_args": {
+                "--table": key.strip("/").split("/")[-1],
+                "--landing_path": f"s3://{S3_BUCKET}/{key}",
+                "--ingested_date": "{{ ds }}"
+            }
         })
     )
