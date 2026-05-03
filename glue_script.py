@@ -16,10 +16,26 @@ args = getResolvedOptions(sys.argv, [
 
 # ── Configure spark ───────────────────────────────────────────────────────────
 
-sc          = SparkContext()
+# Create the low-level SparkContext — the engine that manages cluster resources,
+# schedules tasks across executors, and underpins every distributed operation.
+# Exactly one SparkContext exists per Java Virtual Machine (JVM).
+sc = SparkContext()
+
+# Wrap the SparkContext with Glue-specific functionality: DynamicFrames, the
+# Glue Data Catalog reader/writer, job bookmarks, and Glue's connection registry.
 glueContext = GlueContext(sc)
-spark       = glueContext.spark_session
-job         = Job(glueContext)
+
+# Pull the high-level SparkSession out of the GlueContext. This is the entry
+# point for spark.sql(), spark.read.csv(), spark.createDataFrame(), etc.
+spark = glueContext.spark_session
+
+# Create a Glue Job tracking object for run-level features: bookmarks, run
+# state, metrics, and integration with the Glue console run history.
+job = Job(glueContext)
+
+# Initialize the Job with its name and command-line args. Wires up bookmarks
+# so re-runs can resume from prior state, registers the run with Glue, and
+# starts metrics collection. Pair with job.commit() at the end of the script.
 job.init(args["JOB_NAME"], args)
 
 
@@ -28,9 +44,7 @@ job.init(args["JOB_NAME"], args)
 table = args["table"]
 landing_path = args["landing_path"]
 
-spark.sql("CREATE NAMESPACE IF NOT EXISTS raw")
-
-ICEBERG_TABLE = f"raw.{table}"
+ICEBERG_TABLE = f"iceberg.raw.{table}"
 
 # ── Read landing files ──────────────────────────────────────────────────────────
 
@@ -40,7 +54,7 @@ df = spark.read.option("header", "true").option("inferSchema", "true").csv(landi
 
 if df.rdd.isEmpty():
     print(f"No files at {landing_path} — skipping.")
-    job.commit()
+    job.commit() # Short circuit the job
 
 # Add ingested_date column
 df = df.withColumn("ingested_date", F.lit(ingested_date))
@@ -52,13 +66,16 @@ def table_exists() -> bool:
     try:
         spark.sql(f"DESCRIBE TABLE {ICEBERG_TABLE}")
         return True
-    except Exception:
+    except:
         return False
 
 if not table_exists():
     (
-        df.writeTo(ICEBERG_TABLE)
+        df
+        .writeTo(ICEBERG_TABLE)
+        # Set partition column
         .partitionedBy("ingested_date")
+        # Use Iceberg as the table format
         .using("iceberg")
         # Set Parquet as the storage format for data files
         .tableProperty("write.format.default", "parquet")

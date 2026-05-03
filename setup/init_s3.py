@@ -5,7 +5,7 @@ from pathlib import Path
 from airflow.sdk import DAG, task
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 
-S3_BUCKET          = "l4-lakehouse-dev-753900908173"
+S3_BUCKET          = "{{ var.value.s3_bucket }}"
 S3_LANDING_PREFIX  = "landing/"
 AWS_CONN_ID        = "aws_default"
 REGION             = "us-east-1"
@@ -18,7 +18,7 @@ with DAG(
 ) as dag:
 
     @task
-    def upload_landing_files() -> None:
+    def upload_landing_files(s3_bucket) -> None:
 
         landing_path = os.path.abspath(LOCAL_LANDING_PATH)
 
@@ -45,12 +45,12 @@ with DAG(
                 hook.load_file(
                     filename    = local_file,
                     key         = s3_key,
-                    bucket_name = S3_BUCKET,
+                    bucket_name = s3_bucket,
                     replace     = True,
                 )
                 print(f"  ✔  {s3_key}")
                 uploaded += 1
 
-        print(f"\nUploaded {uploaded} file(s) to s3://{S3_BUCKET}/landing/")
+        print(f"\nUploaded {uploaded} file(s) to s3://{s3_bucket}/landing/")
 
-    upload_landing_files()
+    upload_landing_files(S3_BUCKET)
